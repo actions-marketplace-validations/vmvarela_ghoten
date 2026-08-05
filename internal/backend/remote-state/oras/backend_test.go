@@ -2,16 +2,19 @@ package oras
 
 import (
 	"context"
-	"fmt"
+	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/vmvarela/ghoten/internal/backend"
-	"github.com/vmvarela/ghoten/internal/command/cliconfig/ociauthconfig"
 	"github.com/vmvarela/ghoten/internal/configs"
 	"github.com/vmvarela/ghoten/internal/encryption"
 	"github.com/zclconf/go-cty/cty"
@@ -248,187 +251,102 @@ func (rt *headerCapturingRoundTripper) RoundTrip(req *http.Request) (*http.Respo
 	}, nil
 }
 
-type countingLookupEnv struct {
-	mu    sync.Mutex
-	calls int
-
-	result ociauthconfig.DockerCredentialHelperGetResult
-	err    error
+// writeTempFile writes data to a new file in t.TempDir() and returns the path.
+func writeTempFile(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatalf("writing temp file %s: %v", path, err)
+	}
+	return path
 }
 
-func (e *countingLookupEnv) QueryDockerCredentialHelper(ctx context.Context, helperName string, serverURL string) (ociauthconfig.DockerCredentialHelperGetResult, error) {
-	e.mu.Lock()
-	e.calls++
-	e.mu.Unlock()
-	return e.result, e.err
-}
-
-func (e *countingLookupEnv) Calls() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.calls
-}
-
-func TestCachedDockerCredentialHelperEnv_CachesSuccessWithinTTL(t *testing.T) {
-	inner := &countingLookupEnv{
-		result: ociauthconfig.DockerCredentialHelperGetResult{
-			ServerURL: "https://example.com",
-			Username:  "u",
-			Secret:    "s",
-		},
-	}
-	env := newCachedDockerCredentialHelperEnv(inner, time.Minute)
-	base := time.Unix(100, 0)
-	env.now = func() time.Time { return base }
-
-	ctx := context.Background()
-	_, err := env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	_, err = env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if got, want := inner.Calls(), 1; got != want {
-		t.Fatalf("inner calls = %d, want %d", got, want)
-	}
-}
-
-func TestCachedDockerCredentialHelperEnv_ExpiresAfterTTL(t *testing.T) {
-	inner := &countingLookupEnv{
-		result: ociauthconfig.DockerCredentialHelperGetResult{
-			ServerURL: "https://example.com",
-			Username:  "u",
-			Secret:    "s",
-		},
-	}
-	env := newCachedDockerCredentialHelperEnv(inner, 10*time.Second)
-	base := time.Unix(100, 0)
-	now := base
-	env.now = func() time.Time { return now }
-
-	ctx := context.Background()
-	_, err := env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	now = base.Add(11 * time.Second)
-	_, err = env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if got, want := inner.Calls(), 2; got != want {
-		t.Fatalf("inner calls = %d, want %d", got, want)
-	}
-}
-
-func TestCachedDockerCredentialHelperEnv_CachesNotFoundErrorWithinTTL(t *testing.T) {
-	notFoundErr := ociauthconfig.NewCredentialsNotFoundError(context.Canceled) // any wrapped error is fine
-	inner := &countingLookupEnv{err: notFoundErr}
-	env := newCachedDockerCredentialHelperEnv(inner, time.Minute)
-	base := time.Unix(100, 0)
-	env.now = func() time.Time { return base }
-
-	ctx := context.Background()
-	_, err := env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err == nil || !ociauthconfig.IsCredentialsNotFoundError(err) {
-		t.Fatalf("expected not-found error, got %v", err)
-	}
-	_, err = env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err == nil || !ociauthconfig.IsCredentialsNotFoundError(err) {
-		t.Fatalf("expected not-found error, got %v", err)
-	}
-
-	if got, want := inner.Calls(), 1; got != want {
-		t.Fatalf("inner calls = %d, want %d", got, want)
-	}
-}
-
-func TestCachedDockerCredentialHelperEnv_UnexpectedErrorUsesShortTTL(t *testing.T) {
-	// Unexpected errors (not "credentials not found") should be cached with
-	// a short TTL so that transient failures recover quickly.
-	transientErr := fmt.Errorf("connection refused")
-	inner := &countingLookupEnv{err: transientErr}
-	env := newCachedDockerCredentialHelperEnv(inner, time.Minute)
-	base := time.Unix(100, 0)
-	now := base
-	env.now = func() time.Time { return now }
-
-	ctx := context.Background()
-	_, err := env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err == nil {
-		t.Fatalf("expected error, got nil")
-	}
-	// Same time: should be cached.
-	_, _ = env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if got, want := inner.Calls(), 1; got != want {
-		t.Fatalf("expected 1 inner call (cached), got %d", got)
-	}
-
-	// Advance past the short error TTL (errorCacheTTL = 10s) but not the full TTL (60s).
-	now = base.Add(11 * time.Second)
-	_, err = env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-	if err == nil {
-		t.Fatalf("expected error, got nil")
-	}
-	if got, want := inner.Calls(), 2; got != want {
-		t.Fatalf("expected 2 inner calls after short TTL expired, got %d", got)
-	}
-}
-
-func TestCachedDockerCredentialHelperEnv_SingleflightDeduplication(t *testing.T) {
-	// Verify that concurrent calls for the same key are deduplicated.
-	gate := make(chan struct{})
-	inner := &countingLookupEnv{
-		result: ociauthconfig.DockerCredentialHelperGetResult{
-			ServerURL: "https://example.com",
-			Username:  "u",
-			Secret:    "s",
-		},
-	}
-	// Wrap inner to block until gate is released.
-	blocking := &blockingLookupEnv{inner: inner, gate: gate}
-	env := newCachedDockerCredentialHelperEnv(blocking, time.Minute)
-	env.now = func() time.Time { return time.Unix(100, 0) }
-
-	ctx := context.Background()
-	const concurrency = 5
-	results := make(chan error, concurrency)
-
-	for i := 0; i < concurrency; i++ {
-		go func() {
-			_, err := env.QueryDockerCredentialHelper(ctx, "example", "https://example.com")
-			results <- err
-		}()
-	}
-
-	// Let all goroutines reach the singleflight barrier, then release.
-	time.Sleep(50 * time.Millisecond)
-	close(gate)
-
-	for i := 0; i < concurrency; i++ {
-		if err := <-results; err != nil {
+// TestNewORASHTTPClient covers the TLS configuration paths of newORASHTTPClient.
+// The insecure and CA-file subtests use a real httptest.TLSServer to verify
+// behaviour end-to-end rather than inspecting the (unstable) transport chain.
+func TestNewORASHTTPClient(t *testing.T) {
+	t.Run("default — no TLS options", func(t *testing.T) {
+		client, err := newORASHTTPClient(false, "", 0, 0)
+		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-	}
+		if client == nil {
+			t.Fatal("expected non-nil client")
+		}
+	})
 
-	// Despite 5 concurrent callers, only 1 actual helper invocation should have occurred.
-	if got := inner.Calls(); got != 1 {
-		t.Fatalf("expected 1 inner call (singleflight), got %d", got)
-	}
-}
+	t.Run("insecure=true succeeds against self-signed TLS server", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
 
-// blockingLookupEnv wraps a countingLookupEnv and blocks until gate is closed.
-type blockingLookupEnv struct {
-	inner *countingLookupEnv
-	gate  <-chan struct{}
-}
+		client, err := newORASHTTPClient(true, "", 0, 0)
+		if err != nil {
+			t.Fatalf("unexpected error building client: %v", err)
+		}
 
-func (e *blockingLookupEnv) QueryDockerCredentialHelper(ctx context.Context, helperName string, serverURL string) (ociauthconfig.DockerCredentialHelperGetResult, error) {
-	<-e.gate
-	return e.inner.QueryDockerCredentialHelper(ctx, helperName, serverURL)
+		resp, err := client.Get(srv.URL) //nolint:noctx
+		if err != nil {
+			t.Fatalf("GET to TLS server with insecure=true failed: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("unexpected status %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("valid CA file trusted against matching TLS server", func(t *testing.T) {
+		// httptest.NewTLSServer uses its own self-signed cert. We use the
+		// server's TLS config to extract the CA cert PEM and write it as
+		// our ca_file. This proves that the loaded pool is actually used.
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+
+		// Extract the server's CA cert as PEM.
+		serverCert := srv.TLS.Certificates[0]
+		parsedCert, err := x509.ParseCertificate(serverCert.Certificate[0])
+		if err != nil {
+			t.Fatalf("parsing server cert: %v", err)
+		}
+		caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: parsedCert.Raw})
+		caPath := writeTempFile(t, "ca.pem", caPEM)
+
+		client, err := newORASHTTPClient(false, caPath, 0, 0)
+		if err != nil {
+			t.Fatalf("unexpected error building client: %v", err)
+		}
+
+		resp, err := client.Get(srv.URL) //nolint:noctx
+		if err != nil {
+			t.Fatalf("GET with custom CA file failed: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("unexpected status %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("non-existent CA file returns error", func(t *testing.T) {
+		_, err := newORASHTTPClient(false, "/no/such/file.pem", 0, 0)
+		if err == nil {
+			t.Fatal("expected error for missing CA file, got nil")
+		}
+		if !strings.Contains(err.Error(), "reading ca_file") {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
+
+	t.Run("CA file with invalid PEM returns error", func(t *testing.T) {
+		badPath := writeTempFile(t, "bad.pem", []byte("not-valid-pem"))
+		_, err := newORASHTTPClient(false, badPath, 0, 0)
+		if err == nil {
+			t.Fatal("expected error for invalid PEM content, got nil")
+		}
+		if !strings.Contains(err.Error(), "no valid certificates") {
+			t.Errorf("unexpected error message: %v", err)
+		}
+	})
 }

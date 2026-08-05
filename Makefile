@@ -9,13 +9,13 @@ export PATH := $(abspath bin/):${PATH}
 #   which is useful for tests that run in parallel.
 .PHONY: test-with-coverage
 test-with-coverage:
-	go test -coverprofile=coverage.out -covermode=atomic ./...
+	go test -race -coverprofile=coverage.out -covermode=atomic ./...
 	go tool cover -html=coverage.out -o coverage.html
 
 # run the unit tests across all packages in the ghoten project
 .PHONY: test
 test:
-	go test -v ./...
+	go test -race -count=1 -v ./...
 
 EXT := $(shell go env GOEXE)
 
@@ -25,12 +25,26 @@ EXT := $(shell go env GOEXE)
 build:
 	go build -ldflags "-X main.version=$(shell git describe --tags --always --dirty)" -o ghoten$(EXT) ./cmd/ghoten
 
+.PHONY: install
+install: ## Downloads and installs the latest ghoten binary via scripts/install.sh.
+	@sh scripts/install.sh
+
 # generate runs `go generate` to build the dynamically generated
 # source files, except the protobuf stubs which are built instead with
 # "make protobuf".
 .PHONY: generate
 generate:
 	go generate ./...
+
+# generate-check runs `go generate` and fails if any generated file differs
+# from what is committed. Used in CI to ensure generated files are up-to-date.
+.PHONY: generate-check
+generate-check:
+	go generate ./...
+	@if ! git diff --exit-code; then \
+		echo "ERROR: generated files are out of date. Run 'make generate' and commit the result."; \
+		exit 1; \
+	fi
 
 # We separate the protobuf generation because most development tasks on
 # OpenTofu do not involve changing protobuf files and protoc is not a
@@ -126,6 +140,23 @@ test-pg: ## Runs tests with local Postgres instance as the backend.
 
 test-pg-clean: ## Cleans environment after `test-pg`.
 	@ docker rm -f ghoten-pg 2> /dev/null
+
+# integration test with Zot (OCI) as backend
+.PHONY: test-zot test-zot-clean
+
+define infoTestZot
+ Test requires:
+ * Docker: https://docs.docker.com/engine/install/
+ * Pulls ghcr.io/project-zot/zot-linux-amd64:v2.1.0
+
+endef
+
+test-zot: ## Runs ORAS backend integration tests against a local Zot OCI registry.
+	@ $(info $(infoTestZot))
+	@ TF_ORAS_ZOT_TEST=1 go test -race -v -count=1 -timeout 120s ./internal/backend/remote-state/oras/... -run Zot
+
+test-zot-clean: ## Cleans environment after `test-zot`.
+	@ docker ps -a --filter 'name=ghoten-zot-test' -q | xargs -r docker rm -f 2>/dev/null || true
 
 # integration test with Azure as backend
 .PHONY: test-azure

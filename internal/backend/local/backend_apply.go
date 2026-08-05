@@ -17,13 +17,13 @@ import (
 	"github.com/vmvarela/ghoten/internal/addrs"
 	"github.com/vmvarela/ghoten/internal/backend"
 	"github.com/vmvarela/ghoten/internal/command/views"
+	"github.com/vmvarela/ghoten/internal/ghoten"
 	"github.com/vmvarela/ghoten/internal/logging"
 	"github.com/vmvarela/ghoten/internal/plans"
 	"github.com/vmvarela/ghoten/internal/states"
 	"github.com/vmvarela/ghoten/internal/states/statefile"
 	"github.com/vmvarela/ghoten/internal/states/statemgr"
 	"github.com/vmvarela/ghoten/internal/tfdiags"
-	"github.com/vmvarela/ghoten/internal/ghoten"
 )
 
 // test hook called between plan+apply during opApply
@@ -144,6 +144,21 @@ func (b *Local) opApply(
 		trivialPlan := !plan.CanApply()
 		hasUI := op.UIOut != nil && op.UIIn != nil
 		mustConfirm := hasUI && !op.AutoApprove && !trivialPlan
+
+		// Annotate the plan with the refresh mode so the view can display
+		// smart-refresh telemetry. (Mirrors what backend_plan.go does.)
+		plan.RefreshMode = op.RefreshMode
+		if op.RefreshMode == plans.RefreshSmart {
+			for _, h := range op.Hooks {
+				if ch, ok := h.(interface{ GetRefreshed() int }); ok {
+					plan.ResourcesRefreshed += ch.GetRefreshed()
+				}
+				if ch, ok := h.(interface{ GetRefreshSkipped() int }); ok {
+					plan.ResourcesSkipped += ch.GetRefreshSkipped()
+				}
+			}
+		}
+
 		op.View.Plan(plan, schemas)
 
 		if testHookStopPlanApply != nil {
@@ -289,7 +304,7 @@ func (b *Local) opApply(
 
 	// Store the final state
 	runningOp.State = applyState
-	err := statemgr.WriteAndPersist(context.TODO(), opState, applyState, schemas)
+	err := statemgr.WriteAndPersist(stopCtx, opState, applyState, schemas)
 	if err != nil {
 		// Export the state file from the state manager and assign the new
 		// state. This is needed to preserve the existing serial and lineage.
@@ -302,6 +317,14 @@ func (b *Local) opApply(
 		diags = diags.Append(b.backupStateForError(stateFile, err, op.View))
 		op.ReportResult(runningOp, diags)
 		return
+	}
+
+	// Wait for any async background work (e.g., ORAS version-tag pruning)
+	// to complete before we return and the process potentially exits.
+	// This is a no-op for state managers that don't support retention waiting.
+	// Fixes the CLI exit race described in GitHub issue #58.
+	if rw, ok := opState.(interface{ WaitForRetention() }); ok {
+		rw.WaitForRetention()
 	}
 
 	if applyDiags.HasErrors() {

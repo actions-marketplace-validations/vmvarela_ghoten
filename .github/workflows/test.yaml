@@ -24,7 +24,24 @@ jobs:
           go-version-file: go.mod
 
       - name: Run unit tests
-        run: go test ./...
+        run: go test -race -count=1 -timeout 30m ./...
+
+  integration-tests-zot:
+    name: Integration Tests (Zot)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Run Zot integration tests
+        env:
+          TF_ORAS_ZOT_TEST: "1"
+        run: go test -race -count=1 -timeout 120s ./internal/backend/remote-state/oras/... -run Zot -v
 
   lint:
     name: Lint
@@ -50,3 +67,30 @@ jobs:
 
       - name: Run golangci-lint
         run: make golangci-lint
+
+  generate:
+    name: Check generated files
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Verify go generate is up to date
+        run: make generate-check
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Run ShellCheck on action scripts
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          scandir: ./action

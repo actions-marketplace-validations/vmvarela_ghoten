@@ -155,6 +155,16 @@ func (c *Context) Apply(ctx context.Context, plan *plans.Plan, config *configs.C
 	walker.State.RecordCheckResults(walker.Checks)
 
 	newState := walker.State.Close()
+
+	// Backfill config expression hashes for all resource instances that were
+	// not visited by the apply graph (i.e. NoOp resources). This ensures that
+	// subsequent plans can use the hash for smart refresh decisions.
+	// Only do this if there were no errors, to avoid polluting state with
+	// incorrect hashes from a partial/failed apply.
+	if !diags.HasErrors() {
+		backfillConfigExprHashes(newState, config)
+	}
+
 	if plan.UIMode == plans.DestroyMode && !diags.HasErrors() {
 		// NOTE: This is a vestigial violation of the rule that we mustn't
 		// use plan.UIMode to affect apply-time behavior.
@@ -260,13 +270,13 @@ func (c *Context) applyGraph(ctx context.Context, plan *plans.Plan, config *conf
 // graph, and so may change in future in order to make the result more useful
 // in that context, even if drifts away from the physical graph that Ghoten
 // Core currently uses as an implementation detail of planning.
-func (c *Context) ApplyGraphForUI(plan *plans.Plan, config *configs.Config) (*Graph, tfdiags.Diagnostics) {
+func (c *Context) ApplyGraphForUI(ctx context.Context, plan *plans.Plan, config *configs.Config) (*Graph, tfdiags.Diagnostics) {
 	// For now though, this really is just the internal graph, confusing
 	// implementation details and all.
 
 	var diags tfdiags.Diagnostics
 
-	graph, _, moreDiags := c.applyGraph(context.TODO(), plan, config, make(ProviderFunctionMapping), nil)
+	graph, _, moreDiags := c.applyGraph(ctx, plan, config, make(ProviderFunctionMapping), nil)
 	diags = diags.Append(moreDiags)
 	return graph, diags
 }

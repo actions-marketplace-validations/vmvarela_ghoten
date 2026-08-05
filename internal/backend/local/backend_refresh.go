@@ -119,11 +119,19 @@ func (b *Local) opRefresh(
 		return
 	}
 
-	err := statemgr.WriteAndPersist(context.TODO(), opState, newState, schemas)
+	err := statemgr.WriteAndPersist(stopCtx, opState, newState, schemas)
 	if err != nil {
 		diags = diags.Append(fmt.Errorf("failed to write state: %w", err))
 		op.ReportResult(runningOp, diags)
 		return
+	}
+
+	// Wait for any async background work (e.g., ORAS version-tag pruning)
+	// to complete before we return and the process potentially exits.
+	// This is a no-op for state managers that don't support retention waiting.
+	// Fixes the CLI exit race described in GitHub issue #58.
+	if rw, ok := opState.(interface{ WaitForRetention() }); ok {
+		rw.WaitForRetention()
 	}
 
 	// Show any remaining warnings before exiting
