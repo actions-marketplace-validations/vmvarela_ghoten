@@ -1,40 +1,45 @@
-name-template: "v$RESOLVED_VERSION"
-tag-template: "v$RESOLVED_VERSION"
+# Release Drafter prepares notes only. OpenTofu owns Ghoten's version number:
+# release.yml replaces this neutral draft tag with the exact latest stable
+# OpenTofu version when a stable Ghoten release is published.
+name-template: "Next Ghoten release"
+tag-template: "next"
+
+categories:
+  - title: "💥 Breaking Changes"
+    exclusive: true
+    when:
+      conventional:
+        breaking: true
+  - title: "🚀 Features"
+    labels:
+      - "enhancement"
+  - title: "🐛 Bug Fixes"
+    labels:
+      - "bug"
+  - title: "📖 Documentation"
+    labels:
+      - "documentation"
+  - title: "🧰 Maintenance"
+
+change-template: "- $TITLE @$AUTHOR (#$NUMBER)"
+change-title-escapes: "\\<*_&"
+sync-labels: true
+
+autolabeler:
+  - labels:
+      - "enhancement"
+    title:
+      - "/^feat(\\(.+\\))?!?:/i"
+  - labels:
+      - "bug"
+    title:
+      - "/^fix(\\(.+\\))?!?:/i"
+  - labels:
+      - "documentation"
+    title:
+      - "/^docs(\\(.+\\))?!?:/i"
+
 template: |
   ## What's Changed
 
   $CHANGES
-
-  **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...v$RESOLVED_VERSION
-categories:
-  - title: "🚀 Features"
-    labels:
-      - "type:feature"
-  - title: "🐛 Bug Fixes"
-    labels:
-      - "type:bug"
-  - title: "🧰 Maintenance"
-    labels:
-      - "type:chore"
-      - "tech-debt"
-  - title: "📝 Documentation"
-    labels:
-      - "type:docs"
-  - title: "🔬 Spikes & Research"
-    labels:
-      - "type:spike"
-change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
-change-title-escapes: '\\<*_&'
-version-resolver:
-  major:
-    labels:
-      - "type:breaking"
-  minor:
-    labels: []
-  patch:
-    labels:
-      - "type:feature"
-      - "type:bug"
-      - "type:chore"
-      - "type:docs"
-  default: patch
