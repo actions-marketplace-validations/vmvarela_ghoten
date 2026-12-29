@@ -38,7 +38,7 @@ jobs:
       prerelease: ${{ steps.version.outputs.prerelease }}
       source_sha: ${{ steps.version.outputs.source_sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: master
           fetch-depth: 0
@@ -174,7 +174,7 @@ jobs:
             archive: zip
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.verify.outputs.source_sha }}
 
@@ -234,7 +234,7 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.verify.outputs.source_sha }}
 
@@ -269,7 +269,7 @@ jobs:
         arch: [amd64, arm64]
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.verify.outputs.source_sha }}
 
@@ -315,7 +315,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.verify.outputs.source_sha || github.sha }}
 
