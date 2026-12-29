@@ -23,7 +23,7 @@ jobs:
       queue: max
       cancel-in-progress: false
     steps:
-      - uses: release-drafter/release-drafter@978bb0b30c5ee8cdd332ced253758157150d43f0 # v7
+      - uses: release-drafter/release-drafter@219950ee989b0cc9e6515de35a006bb6686309b7 # v7
 
   autolabel:
     if: github.event_name == 'pull_request_target'
@@ -33,4 +33,4 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: release-drafter/release-drafter/autolabeler@978bb0b30c5ee8cdd332ced253758157150d43f0 # v7
+      - uses: release-drafter/release-drafter/autolabeler@219950ee989b0cc9e6515de35a006bb6686309b7 # v7
